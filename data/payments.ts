@@ -1,4 +1,5 @@
 export type PaymentStatus = "ACTIVE" | "CLOSED" | "EXPIRED";
+export type SubmissionApprovalStatus = "PENDING" | "APPROVED" | "DECLINED";
 
 export interface PaymentRequest {
   id: string;
@@ -17,6 +18,7 @@ export interface PaymentRequest {
   closed_at: string | null;
   submissions_count?: number;
   total_people_count?: number;
+  pending_count?: number;
 }
 
 export interface PaymentSubmission {
@@ -25,6 +27,13 @@ export interface PaymentSubmission {
   total_people: number;
   amount_per_person_snapshot: number;
   total_amount: number;
+  status?: SubmissionApprovalStatus;
+  reference?: string | null;
+  payer_email?: string | null;
+  payment_method?: string;
+  reviewed_at?: string | null;
+  review_note?: string | null;
+  names?: string[];
   created_at: string;
   completed_at: string;
 }
@@ -34,6 +43,13 @@ export interface PaymentSubmissionPerson {
   submission_id: string;
   payment_request_id: string;
   name: string;
+  status?: SubmissionApprovalStatus;
+  created_at: string;
+}
+
+export interface PublicRegisteredPerson {
+  name: string;
+  status: "PENDING" | "APPROVED";
   created_at: string;
 }
 

@@ -88,6 +88,21 @@ export const paymentRequestSchema = z.object({
   amount_per_person: z
     .number({ message: "Amount per person must be a valid number" })
     .min(0, "Amount per person cannot be negative"),
+  bank_name: z
+    .string()
+    .trim()
+    .min(2, "Please provide the bank name")
+    .max(100, "Bank name cannot exceed 100 characters"),
+  account_name: z
+    .string()
+    .trim()
+    .min(2, "Please provide the account name")
+    .max(120, "Account name cannot exceed 120 characters"),
+  account_number: z
+    .string()
+    .trim()
+    .min(5, "Account number must be at least 5 characters")
+    .max(20, "Account number cannot exceed 20 characters"),
   payment_instructions: z
     .string()
     .trim()
@@ -128,6 +143,50 @@ export const paymentSubmissionSchema = z.object({
 });
 
 export type PaymentSubmissionFormData = z.infer<typeof paymentSubmissionSchema>;
+
+export const manualPaymentSubmissionSchema = z
+  .object({
+    payment_request_id: z.string().uuid("Invalid payment request identifier"),
+    units: z
+      .number({ message: "Please select a valid number of seats" })
+      .min(0.5, "Minimum selection is ½ person")
+      .max(20, "Cannot exceed 20 seats at once")
+      .refine((v) => Math.abs(v * 2 - Math.round(v * 2)) < 1e-6, {
+        message: "Number of people must be in whole or half (½) increments",
+      }),
+    email: z
+      .string()
+      .trim()
+      .email("Please enter a valid email address")
+      .max(150, "Email cannot exceed 150 characters")
+      .optional()
+      .or(z.literal("")),
+    names: z
+      .array(
+        z
+          .string()
+          .trim()
+          .min(2, "Each participant name must be at least 2 characters")
+          .max(100, "Participant name cannot exceed 100 characters")
+      )
+      .min(1, "Please enter at least one participant name")
+      .max(20, "Cannot register more than 20 participants at once")
+      .refine(
+        (items) => {
+          const lowercased = items.map((n) => n.toLowerCase());
+          return new Set(lowercased).size === items.length;
+        },
+        {
+          message: "Duplicate participant names within the same submission are not allowed",
+        }
+      ),
+  })
+  .refine((data) => data.names.length === Math.ceil(data.units), {
+    message: "The number of participant names must match your selected fare count",
+    path: ["names"],
+  });
+
+export type ManualPaymentSubmissionFormData = z.infer<typeof manualPaymentSubmissionSchema>;
 
 // ============================================================
 // ACADEMIC HUB SCHEMAS

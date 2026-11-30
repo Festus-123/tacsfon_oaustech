@@ -59,6 +59,7 @@ export default async function AdminPaymentDetailPage({ params }: PageProps) {
         <PaymentDetail
           payment={data.request}
           qrDataUrl={qrDataUrl}
+          submissions={data.submissions}
           participants={data.people}
         />
       </main>

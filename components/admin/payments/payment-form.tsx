@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { toast } from "sonner";
-import { ArrowLeft, AlertCircle, Info } from "lucide-react";
+import { ArrowLeft, AlertCircle, Info, ShieldCheck } from "lucide-react";
 import Link from "next/link";
 import { paymentRequestSchema, PaymentRequestFormData } from "@/lib/validation/schemas";
 import { Button } from "@/components/ui/button";
@@ -25,6 +25,9 @@ export function PaymentForm() {
       programme_date: new Date().toISOString().split("T")[0],
       description: "",
       amount_per_person: 1000,
+      bank_name: "",
+      account_name: "",
+      account_number: "",
       payment_instructions: "",
       image_url: "",
     },
@@ -73,7 +76,7 @@ export function PaymentForm() {
         <div>
           <h1 className="text-2xl font-serif font-bold text-stone-900">Create Programme Payment Request</h1>
           <p className="text-stone-500 text-xs sm:text-sm mt-1">
-            Configure a registration link with automatic 24-hour expiration. Students pay through Squad and are confirmed automatically.
+            Configure a bank transfer registration link with automatic 24-hour expiration. Payers transfer to your specified account and stay pending until you approve or decline them.
           </p>
         </div>
 
@@ -147,6 +150,64 @@ export function PaymentForm() {
             </div>
           </div>
 
+          {/* Receiving Bank Account Details */}
+          <div className="pt-2 border-t border-stone-100 space-y-4">
+            <h3 className="text-xs font-bold text-stone-500 uppercase tracking-wider flex items-center gap-1.5">
+              <ShieldCheck className="w-3.5 h-3.5 text-forest-800" />
+              Receiving Bank Account Details
+            </h3>
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-stone-700">Bank Name *</label>
+              <input
+                type="text"
+                placeholder="e.g. United Bank for Africa (UBA)"
+                {...register("bank_name")}
+                className="w-full px-3.5 py-2 rounded-xl border border-stone-200 text-sm text-stone-900 focus:outline-none focus:ring-2 focus:ring-forest-800"
+              />
+              {errors.bank_name && (
+                <p className="text-xs text-red-600 flex items-center gap-1 mt-1">
+                  <AlertCircle className="w-3 h-3" />
+                  {errors.bank_name.message}
+                </p>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-stone-700">Account Number *</label>
+                <input
+                  type="text"
+                  placeholder="e.g. 1234567890"
+                  {...register("account_number")}
+                  className="w-full px-3.5 py-2 rounded-xl border border-stone-200 text-sm font-mono text-stone-900 focus:outline-none focus:ring-2 focus:ring-forest-800"
+                />
+                {errors.account_number && (
+                  <p className="text-xs text-red-600 flex items-center gap-1 mt-1">
+                    <AlertCircle className="w-3 h-3" />
+                    {errors.account_number.message}
+                  </p>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-stone-700">Account Name *</label>
+                <input
+                  type="text"
+                  placeholder="e.g. TACSFON OAUSTECH"
+                  {...register("account_name")}
+                  className="w-full px-3.5 py-2 rounded-xl border border-stone-200 text-sm text-stone-900 focus:outline-none focus:ring-2 focus:ring-forest-800"
+                />
+                {errors.account_name && (
+                  <p className="text-xs text-red-600 flex items-center gap-1 mt-1">
+                    <AlertCircle className="w-3 h-3" />
+                    {errors.account_name.message}
+                  </p>
+                )}
+              </div>
+            </div>
+          </div>
+
           {/* Description & Payment Instructions */}
           <div className="pt-2 border-t border-stone-100 space-y-4">
             <div className="space-y-1.5">
@@ -163,7 +224,7 @@ export function PaymentForm() {
               <label className="block text-xs font-medium text-stone-700">Note shown to payers (optional)</label>
               <textarea
                 rows={2}
-                placeholder="Any extra information payers should see before paying..."
+                placeholder="Any extra information payers should see before or during transfer..."
                 {...register("payment_instructions")}
                 className="w-full px-3.5 py-2 rounded-xl border border-stone-200 text-sm text-stone-900 focus:outline-none focus:ring-2 focus:ring-forest-800"
               />

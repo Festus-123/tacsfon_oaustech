@@ -1,0 +1,181 @@
+TACSFON OAUSTECH — CUSTOM PAYMENT & HALF-FARE CHANGES LOG
+Date: 2026-11-30
+
+====================================================================
+1. OVERVIEW
+====================================================================
+Swapped the active bus/programme payment flow from Squad checkout to a
+custom manual bank-transfer checkout with:
+  - Half-fare ("1/2") passenger count support (e.g. 0.5, 1, 1.5, 2, 2.5, etc.).
+  - Name requirement equal to ceil(units) (e.g. 0.5 -> 1 name, 1.5 -> 2 names).
+  - Admin-configured bank account details (bank_name, account_name, account_number)
+    with no hardcoded values.
+  - Custom checkout popup modal showing bank details and exact amount.
+  - "I Have Made Payment" button disabled until the account number is copied
+    AND a 10-second countdown completes.
+  - Registrations recorded only after "I Have Made Payment" is clicked,
+    initially saved as PENDING until an admin approves or declines them.
+
+All existing Squad payment files, API routes, webhook, status page, and
+Supabase Squad schema/functions were preserved intact.
+
+====================================================================
+2. NEW FILES CREATED
+====================================================================
+1. supabase/migration-custom-payments.sql
+   - Idempotent SQL migration (safe to run multiple times).
+   - Alters public.payment_submissions.total_people and
+     public.payment_transactions.total_people from INTEGER to NUMERIC(6, 1)
+     to support half-fares (0.5, 1.5, 2.5, etc.).
+   - Adds columns to public.payment_submissions:
+       * status TEXT NOT NULL DEFAULT 'APPROVED' CHECK (status IN ('PENDING', 'APPROVED', 'DECLINED'))
+         (Existing Squad/prior rows automatically remain 'APPROVED'.)
+       * reference TEXT
+       * payer_email TEXT
+       * payment_method TEXT NOT NULL DEFAULT 'MANUAL'
+       * reviewed_at TIMESTAMPTZ
+       * review_note TEXT
+   - Adds index payment_submissions_status_idx on (payment_request_id, status, created_at DESC).
+   - Ensures payment_requests bank columns stay nullable for legacy Squad records.
+
+2. lib/payments/fare.ts
+   - Shared pure helpers used by client and server:
+       * MIN_FARE_UNITS (0.5), MAX_FARE_UNITS (20)
+       * normalizeFareUnits(value)
+       * isHalfFareUnits(units)
+       * requiredPassengerNamesCount(units) -> Math.ceil(normalized)
+       * calculateFareAmount(amountPerPerson, units)
+       * formatFareUnits(units) -> "½", "1", "1½", etc.
+
+3. app/api/payments/manual/submit/route.ts
+   - POST /api/payments/manual/submit
+   - Rate-limited by IP (12 requests per 10 minutes).
+   - Validates payload with manualPaymentSubmissionSchema.
+   - Calls submitManualPaymentRegistration() to store submission as PENDING
+     and record participant names in payment_submission_people.
+
+4. agy_changes.txt
+   - This change log file.
+
+====================================================================
+3. MODIFIED FILES
+====================================================================
+1. data/payments.ts
+   - Added SubmissionApprovalStatus ("PENDING" | "APPROVED" | "DECLINED")
+     and PublicRegisteredPerson interface.
+   - Extended PaymentRequest with optional pending_count.
+   - Extended PaymentSubmission with optional status, reference, payer_email,
+     payment_method, reviewed_at, review_note, and names.
+   - Extended PaymentSubmissionPerson with optional status.
+
+2. lib/validation/schemas.ts
+   - Updated paymentRequestSchema to require bank_name, account_name, and
+     account_number when admins create a new payment request.
+   - Kept paymentSubmissionSchema untouched for Squad compatibility.
+   - Added manualPaymentSubmissionSchema validating units (0.5 increments,
+     0.5..20), optional email, unique names matching Math.ceil(units).
+
+3. lib/supabase/payments.ts
+   - Added AdminParticipantRecord interface.
+   - Updated getPublicRegisteredNames(paymentRequestId) to return
+     PublicRegisteredPerson[] ({ name, status, created_at }), filtering out
+     DECLINED submissions, using createServiceClient() on server so
+     payment_submissions.status is read safely without exposing payer_email,
+     and gracefully falling back if migration hasn't run yet.
+   - Added submitManualPaymentRegistration() to validate active status,
+     bank details presence, authoritative fare calculation, insert PENDING
+     submission + participant names, and clean up if inserting people fails.
+   - Updated getAdminPaymentRequests() to compute confirmed total_people_count,
+     submissions_count, and pending_count (with pre-migration fallback).
+   - Updated getAdminPaymentRequestById() to return all submissions (with
+     nested names and review metadata) and confirmed people records.
+   - Added reviewPaymentSubmission(paymentRequestId, submissionId, decision, reviewNote)
+     to approve or decline a pending submission.
+   - Updated createPaymentRequest() to persist bank_name, account_name,
+     and account_number.
+
+4. app/api/pay/[paymentId]/route.ts
+   - Updated GET /api/pay/[paymentId] sanitized public response to include
+     bank_name, account_name, account_number, and registeredPeople
+     ({ name, status, created_at }[]) while keeping registeredNames.
+
+5. app/api/admin/payments/[id]/route.ts
+   - Extended PATCH /api/admin/payments/[id] to handle:
+       * action: "approve_submission" (with submissionId, optional reviewNote)
+       * action: "decline_submission" (with submissionId, optional reviewNote)
+     while keeping existing action: "close" intact.
+
+6. app/(public)/pay/[paymentId]/page.tsx
+   - Updated server page to pass initialRegisteredPeople (with status) to
+     PaymentView.
+
+7. components/payments/payment-view.tsx
+   - Added half-fare selection: quick pills (½, 1, 1½, 2, 3, 4), "+ ½ Half"
+     toggle button, and "Other" numeric input supporting 0.5 increments.
+   - Dynamic participant name inputs using Math.ceil(fareUnits), with "½ Half"
+     indicator on the half-fare slot.
+   - Made email optional for custom bank transfers (required only if falling
+     back to legacy Squad requests without bank details).
+   - Added Custom Bank Transfer Checkout modal (Radix Dialog) showing admin-set
+     bank_name, account_name, account_number, exact amount, and copy buttons.
+   - Added 10-second countdown lock on "I Have Made Payment" triggered only
+     after the account number is copied.
+   - Calls POST /api/payments/manual/submit on confirmation, updates the
+     participants list immediately with a "Pending" badge, and displays a
+     pending verification banner.
+   - Preserved legacy Squad fallback path if a payment request has no
+     account_number / account_name configured.
+
+8. components/admin/payments/payment-form.tsx
+   - Added Receiving Bank Account Details fields (Bank Name, Account Number,
+     Account Name) with empty defaults (no hardcoded values).
+   - Updated form description to match custom manual verification flow.
+
+9. components/admin/payments/payment-list.tsx
+   - Updated subtitle and added "X Pending" badge on cards with pending
+     submissions; updated "Registered" label to "Confirmed".
+
+10. app/admin/payments/[id]/page.tsx
+    - Passed submissions={data.submissions} to PaymentDetail.
+
+11. components/admin/payments/payment-detail.tsx
+    - Displays admin-configured Bank Name, Account Number, and Account Name
+      (or legacy Squad notice if unset).
+    - Added "Payment Submissions & Verification" section with filter tabs
+      (Pending, Approved, Declined, All) and Approve / Decline buttons.
+    - Updated Confirmed Participants table and CSV export to include
+      Submission Seats (fare_units).
+
+====================================================================
+4. PRESERVED SQUAD FILES (UNTOUCHED)
+====================================================================
+- lib/squad/client.ts
+- lib/supabase/payment-transactions.ts
+- app/api/payments/squad/initiate/route.ts
+- app/api/payments/squad/status/route.ts
+- app/api/squad/webhook/route.ts
+- app/(public)/payment/status/page.tsx
+- components/payments/payment-status-view.tsx
+- supabase/migration-squad-payments.sql
+
+====================================================================
+5. HOW TO SWAP BACK TO SQUAD LATER
+====================================================================
+Because all Squad endpoints and tables were preserved:
+1. In components/payments/payment-view.tsx, PaymentView ALREADY calls
+   /api/payments/squad/initiate whenever a PaymentRequest has no
+   account_number / account_name configured.
+2. To switch new requests back to Squad:
+   - Make bank_name, account_name, account_number optional again in
+     lib/validation/schemas.ts (paymentRequestSchema) and
+     components/admin/payments/payment-form.tsx (or add a payment_mode
+     toggle between "CUSTOM" and "SQUAD").
+   - If keeping half-fare (0.5 / 1.5) with Squad, update
+     app/api/payments/squad/initiate/route.ts to accept `units` and compute
+     `amountKobo = Math.round(amountPerPerson * units * 100)` instead of
+     multiplying by `names.length`.
+
+====================================================================
+6. REQUIRED MANUAL STEP BEFORE LIVE USE
+====================================================================
+Run supabase/migration-custom-payments.sql in the Supabase SQL Editor.

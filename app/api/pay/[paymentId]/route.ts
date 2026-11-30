@@ -23,6 +23,9 @@ export async function GET(
         programme_date: payment.programme_date,
         description: payment.description,
         amount_per_person: payment.amount_per_person,
+        bank_name: payment.bank_name ?? null,
+        account_name: payment.account_name ?? null,
+        account_number: payment.account_number ?? null,
         payment_instructions: payment.payment_instructions,
         image_url: payment.image_url,
         status: payment.status,
@@ -30,6 +33,11 @@ export async function GET(
         created_at: payment.created_at,
       },
       registeredNames: registeredPeople.map((p) => p.name),
+      registeredPeople: registeredPeople.map((p) => ({
+        name: p.name,
+        status: p.status,
+        created_at: p.created_at,
+      })),
       totalRegistered: registeredPeople.length,
     });
   } catch (err) {

@@ -4,6 +4,7 @@ import {
   getAdminPaymentRequestById,
   closePaymentRequest,
   deletePaymentRequest,
+  reviewPaymentSubmission,
 } from "@/lib/supabase/payments";
 
 export async function GET(
@@ -54,6 +55,24 @@ export async function PATCH(
     if (body.action === "close") {
       await closePaymentRequest(id);
       return NextResponse.json({ success: true, message: "Payment request closed successfully" });
+    }
+
+    if (body.action === "approve_submission" || body.action === "decline_submission") {
+      const submissionId = typeof body.submissionId === "string" ? body.submissionId.trim() : "";
+      if (!submissionId) {
+        return NextResponse.json({ error: "Submission ID is required" }, { status: 400 });
+      }
+      const decision = body.action === "approve_submission" ? "APPROVED" : "DECLINED";
+      const reviewNote = typeof body.reviewNote === "string" ? body.reviewNote : undefined;
+      const result = await reviewPaymentSubmission(id, submissionId, decision, reviewNote);
+      if (!result.success) {
+        return NextResponse.json({ error: result.error || "Failed to update submission" }, { status: 400 });
+      }
+      return NextResponse.json({
+        success: true,
+        status: decision,
+        message: decision === "APPROVED" ? "Payment confirmed and approved." : "Payment declined.",
+      });
     }
 
     return NextResponse.json({ error: "Invalid action" }, { status: 400 });

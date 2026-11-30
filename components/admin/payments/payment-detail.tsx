@@ -17,31 +17,41 @@ import {
   QrCode,
   ShieldCheck,
   Calendar,
+  CheckCircle2,
+  XCircle,
+  Clock,
 } from "lucide-react";
 import { toast } from "sonner";
-import { PaymentRequest } from "@/data/payments";
+import { PaymentRequest, PaymentSubmission, SubmissionApprovalStatus } from "@/data/payments";
+import type { AdminParticipantRecord } from "@/lib/supabase/payments";
+import { formatFareUnits } from "@/lib/payments/fare";
 import { Button } from "@/components/ui/button";
-
-interface ParticipantRecord {
-  name: string;
-  programme: string;
-  programme_date: string;
-  amount_per_person: number;
-  total_submission_amount: number;
-  submission_time: string;
-}
 
 interface PaymentDetailProps {
   payment: PaymentRequest;
   qrDataUrl: string;
-  participants: ParticipantRecord[];
+  submissions: PaymentSubmission[];
+  participants: AdminParticipantRecord[];
 }
 
-export function PaymentDetail({ payment, qrDataUrl, participants }: PaymentDetailProps) {
+export function PaymentDetail({
+  payment,
+  qrDataUrl,
+  submissions: initialSubmissions,
+  participants: initialParticipants,
+}: PaymentDetailProps) {
   const router = useRouter();
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [status, setStatus] = useState(payment.status);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [reviewingId, setReviewingId] = useState<string | null>(null);
+  const [submissions, setSubmissions] = useState<PaymentSubmission[]>(initialSubmissions);
+  const [participants, setParticipants] = useState<AdminParticipantRecord[]>(initialParticipants);
+  const [activeTab, setActiveTab] = useState<SubmissionApprovalStatus | "ALL">(() =>
+    initialSubmissions.some((s) => s.status === "PENDING") ? "PENDING" : "ALL"
+  );
+
+  const hasBankDetails = Boolean(payment.account_number || payment.account_name || payment.bank_name);
 
   const publicUrl =
     typeof window !== "undefined"
@@ -68,15 +78,24 @@ export function PaymentDetail({ payment, qrDataUrl, participants }: PaymentDetai
 
   const handleExportCsv = () => {
     if (participants.length === 0) {
-      toast.info("No registered participants to export yet.");
+      toast.info("No confirmed participants to export yet.");
       return;
     }
 
-    const headers = ["Name", "Programme", "Programme Date", "Amount Per Person", "Total Submission Amount", "Submission Time"];
+    const headers = [
+      "Name",
+      "Programme",
+      "Programme Date",
+      "Fare Units",
+      "Amount Per Person",
+      "Total Submission Amount",
+      "Submission Time",
+    ];
     const rows = participants.map((p) => [
       `"${p.name.replace(/"/g, '""')}"`,
       `"${p.programme.replace(/"/g, '""')}"`,
       `"${p.programme_date}"`,
+      `"${formatFareUnits(p.fare_units)}"`,
       p.amount_per_person,
       p.total_submission_amount,
       `"${new Date(p.submission_time).toLocaleString()}"`,
@@ -95,6 +114,71 @@ export function PaymentDetail({ payment, qrDataUrl, participants }: PaymentDetai
     link.click();
     document.body.removeChild(link);
     toast.success("CSV export downloaded successfully!");
+  };
+
+  const rebuildApprovedParticipants = (nextSubmissions: PaymentSubmission[]): AdminParticipantRecord[] => {
+    const nextPeople: AdminParticipantRecord[] = [];
+    for (const sub of nextSubmissions) {
+      if ((sub.status ?? "APPROVED") !== "APPROVED") continue;
+      for (const name of sub.names || []) {
+        nextPeople.push({
+          name,
+          programme: payment.programme_name,
+          programme_date: payment.programme_date,
+          fare_units: sub.total_people,
+          amount_per_person: sub.amount_per_person_snapshot,
+          total_submission_amount: sub.total_amount,
+          submission_time: sub.created_at,
+        });
+      }
+    }
+    return nextPeople;
+  };
+
+  const handleReviewSubmission = async (
+    submissionId: string,
+    decision: "APPROVED" | "DECLINED"
+  ) => {
+    if (
+      decision === "DECLINED" &&
+      !confirm("Decline this payment submission? The submitted names will be removed from the public list.")
+    ) {
+      return;
+    }
+
+    setReviewingId(submissionId);
+    try {
+      const res = await fetch(`/api/admin/payments/${payment.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: decision === "APPROVED" ? "approve_submission" : "decline_submission",
+          submissionId,
+        }),
+      });
+
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(json.error || "Failed to update payment status");
+        return;
+      }
+
+      const nextSubmissions = submissions.map((s) =>
+        s.id === submissionId
+          ? { ...s, status: decision, reviewed_at: new Date().toISOString() }
+          : s
+      );
+      setSubmissions(nextSubmissions);
+      setParticipants(rebuildApprovedParticipants(nextSubmissions));
+      toast.success(
+        decision === "APPROVED" ? "Payment approved & confirmed!" : "Payment submission declined."
+      );
+      router.refresh();
+    } catch {
+      toast.error("Network error updating payment status");
+    } finally {
+      setReviewingId(null);
+    }
   };
 
   const handleClose = async () => {
@@ -154,6 +238,15 @@ export function PaymentDetail({ payment, qrDataUrl, participants }: PaymentDetai
     }
   };
 
+  const pendingSubmissions = submissions.filter((s) => s.status === "PENDING");
+  const approvedSubmissions = submissions.filter((s) => (s.status ?? "APPROVED") === "APPROVED");
+  const declinedSubmissions = submissions.filter((s) => s.status === "DECLINED");
+
+  const filteredSubmissions =
+    activeTab === "ALL"
+      ? submissions
+      : submissions.filter((s) => (s.status ?? "APPROVED") === activeTab);
+
   return (
     <div className="max-w-4xl mx-auto space-y-6">
       {/* Top Breadcrumb */}
@@ -171,7 +264,7 @@ export function PaymentDetail({ payment, qrDataUrl, participants }: PaymentDetai
       <div className="bg-white rounded-2xl border border-stone-200/90 p-6 md:p-8 shadow-sm space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
           <div className="space-y-2">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <span
                 className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full uppercase tracking-wider ${
                   status === "ACTIVE"
@@ -183,6 +276,11 @@ export function PaymentDetail({ payment, qrDataUrl, participants }: PaymentDetai
               >
                 {status}
               </span>
+              {pendingSubmissions.length > 0 && (
+                <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300">
+                  {pendingSubmissions.length} Pending Review
+                </span>
+              )}
               <span className="text-xs text-stone-500 flex items-center gap-1">
                 <Calendar className="w-3.5 h-3.5 text-stone-400" />
                 {payment.programme_date}
@@ -303,15 +401,37 @@ export function PaymentDetail({ payment, qrDataUrl, participants }: PaymentDetai
           <div className="space-y-4">
             <h3 className="font-serif font-bold text-stone-900 text-base flex items-center gap-2">
               <ShieldCheck className="w-4 h-4 text-forest-800" />
-              Payment Method
+              {hasBankDetails ? "Receiving Bank Account Details" : "Payment Method"}
             </h3>
 
-            <div className="text-xs text-stone-600 bg-stone-50 p-3.5 rounded-xl border border-stone-100 leading-relaxed">
-              Payments are collected through <strong className="text-stone-700">Squad</strong> (bank transfer) at{" "}
-              <strong className="text-stone-700">₦{payment.amount_per_person.toLocaleString()}</strong> per passenger.
-              Each registration is confirmed automatically once Squad verifies the payment. Only verified
-              payments appear in the list below.
-            </div>
+            {hasBankDetails ? (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="bg-stone-50 p-3 rounded-xl border border-stone-100">
+                  <span className="text-stone-400 block text-[10px] uppercase">Bank</span>
+                  <span className="font-semibold text-stone-800 text-sm mt-0.5 block">
+                    {payment.bank_name || "—"}
+                  </span>
+                </div>
+                <div className="bg-stone-50 p-3 rounded-xl border border-stone-100">
+                  <span className="text-stone-400 block text-[10px] uppercase">Account Number</span>
+                  <span className="font-mono font-bold text-forest-950 text-sm mt-0.5 block">
+                    {payment.account_number || "—"}
+                  </span>
+                </div>
+                <div className="bg-stone-50 p-3 rounded-xl border border-stone-100">
+                  <span className="text-stone-400 block text-[10px] uppercase">Account Name</span>
+                  <span className="font-medium text-stone-800 text-xs mt-0.5 block">
+                    {payment.account_name || "—"}
+                  </span>
+                </div>
+              </div>
+            ) : (
+              <div className="text-xs text-stone-600 bg-stone-50 p-3.5 rounded-xl border border-stone-100 leading-relaxed">
+                Legacy <strong className="text-stone-700">Squad</strong> payment request at{" "}
+                <strong className="text-stone-700">₦{payment.amount_per_person.toLocaleString()}</strong> per
+                passenger.
+              </div>
+            )}
 
             {payment.payment_instructions && (
               <div className="text-xs text-stone-600 bg-stone-50 p-3.5 rounded-xl border border-stone-100 leading-relaxed">
@@ -353,16 +473,177 @@ export function PaymentDetail({ payment, qrDataUrl, participants }: PaymentDetai
         </div>
       </div>
 
-      {/* Registered Participants Table & CSV Export */}
+      {/* Payment Verification Queue (Pending / Approved / Declined Submissions) */}
+      <div className="bg-white rounded-2xl border border-stone-200 p-6 md:p-8 shadow-sm space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-stone-100 pb-4">
+          <div>
+            <h2 className="font-serif font-bold text-stone-900 text-lg flex items-center gap-2">
+              <Clock className="w-5 h-5 text-amber-600" />
+              Payment Submissions & Verification
+            </h2>
+            <p className="text-stone-500 text-xs mt-0.5">
+              Check bank transfers against expected amounts and approve or decline pending submissions.
+            </p>
+          </div>
+
+          {/* Status Filter Tabs */}
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            {(
+              [
+                { key: "PENDING", label: `Pending (${pendingSubmissions.length})` },
+                { key: "APPROVED", label: `Approved (${approvedSubmissions.length})` },
+                { key: "DECLINED", label: `Declined (${declinedSubmissions.length})` },
+                { key: "ALL", label: `All (${submissions.length})` },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.key}
+                type="button"
+                onClick={() => setActiveTab(tab.key)}
+                className={`px-3 py-1.5 rounded-lg font-medium transition cursor-pointer ${
+                  activeTab === tab.key
+                    ? "bg-forest-900 text-white"
+                    : "bg-stone-100 text-stone-600 hover:bg-stone-200"
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {filteredSubmissions.length === 0 ? (
+          <div className="text-center py-8 text-stone-400 text-sm">
+            No {activeTab === "ALL" ? "" : activeTab.toLowerCase()} payment submissions found.
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {filteredSubmissions.map((sub) => {
+              const subStatus = sub.status ?? "APPROVED";
+              const isSubPending = subStatus === "PENDING";
+              const isSubDeclined = subStatus === "DECLINED";
+              const isBusy = reviewingId === sub.id;
+
+              return (
+                <div
+                  key={sub.id}
+                  className={`rounded-xl border p-4 flex flex-col md:flex-row md:items-center md:justify-between gap-4 ${
+                    isSubPending
+                      ? "bg-amber-50/40 border-amber-200"
+                      : isSubDeclined
+                      ? "bg-red-50/30 border-red-200/70"
+                      : "bg-stone-50/60 border-stone-200"
+                  }`}
+                >
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wider ${
+                          isSubPending
+                            ? "bg-amber-100 text-amber-900 border border-amber-300"
+                            : isSubDeclined
+                            ? "bg-red-100 text-red-800 border border-red-200"
+                            : "bg-emerald-100 text-emerald-800 border border-emerald-200"
+                        }`}
+                      >
+                        {subStatus}
+                      </span>
+                      <span className="font-serif font-bold text-base text-stone-900">
+                        ₦{Number(sub.total_amount).toLocaleString()}
+                      </span>
+                      <span className="text-xs text-stone-500">
+                        ({formatFareUnits(sub.total_people)}{" "}
+                        {sub.total_people === 1 || sub.total_people === 0.5 ? "seat" : "seats"})
+                      </span>
+                      {sub.reference && (
+                        <span className="text-[11px] font-mono text-stone-500 bg-white px-2 py-0.5 rounded border border-stone-200">
+                          {sub.reference}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(sub.names || []).map((name, idx) => (
+                        <span
+                          key={idx}
+                          className="text-xs font-medium text-stone-800 bg-white px-2.5 py-0.5 rounded-md border border-stone-200"
+                        >
+                          {name}
+                        </span>
+                      ))}
+                    </div>
+
+                    <div className="text-[11px] text-stone-500 flex flex-wrap items-center gap-3">
+                      <span>Submitted: {new Date(sub.created_at).toLocaleString()}</span>
+                      {sub.payer_email && <span>Email: {sub.payer_email}</span>}
+                      {sub.reviewed_at && (
+                        <span>Reviewed: {new Date(sub.reviewed_at).toLocaleString()}</span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Admin Approve / Decline Controls */}
+                  <div className="flex items-center gap-2 shrink-0">
+                    {isSubPending ? (
+                      <>
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={isBusy}
+                          onClick={() => handleReviewSubmission(sub.id, "APPROVED")}
+                          className="bg-emerald-800 hover:bg-emerald-700 text-white text-xs cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5 mr-1" />
+                          {isBusy ? "Saving..." : "Approve"}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={isBusy}
+                          onClick={() => handleReviewSubmission(sub.id, "DECLINED")}
+                          className="text-xs text-red-700 border-red-200 hover:bg-red-50 cursor-pointer"
+                        >
+                          <XCircle className="w-3.5 h-3.5 mr-1" />
+                          Decline
+                        </Button>
+                      </>
+                    ) : isSubDeclined ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={isBusy}
+                        onClick={() => handleReviewSubmission(sub.id, "APPROVED")}
+                        className="text-xs text-emerald-800 border-emerald-200 hover:bg-emerald-50 cursor-pointer"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5 mr-1" />
+                        Approve Instead
+                      </Button>
+                    ) : (
+                      <span className="text-xs font-medium text-emerald-700 flex items-center gap-1">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        Verified
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Confirmed Registered Participants Table & CSV Export */}
       <div className="bg-white rounded-2xl border border-stone-200 p-6 md:p-8 shadow-sm space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-stone-100 pb-4">
           <div>
             <h2 className="font-serif font-bold text-stone-900 text-lg flex items-center gap-2">
               <Users className="w-5 h-5 text-forest-800" />
-              Registered Participants ({participants.length})
+              Confirmed Participants ({participants.length})
             </h2>
             <p className="text-stone-500 text-xs mt-0.5">
-              Verified names registered through this payment request.
+              Verified and approved names registered through this payment request.
             </p>
           </div>
 
@@ -380,7 +661,7 @@ export function PaymentDetail({ payment, qrDataUrl, participants }: PaymentDetai
         {participants.length === 0 ? (
           <div className="text-center py-12 text-stone-400 text-sm">
             <Users className="w-8 h-8 mx-auto mb-2 opacity-40" />
-            No registered participants recorded yet.
+            No confirmed participants recorded yet.
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -389,6 +670,7 @@ export function PaymentDetail({ payment, qrDataUrl, participants }: PaymentDetai
                 <tr>
                   <th className="py-3 px-4">#</th>
                   <th className="py-3 px-4">Participant Name</th>
+                  <th className="py-3 px-4">Submission Seats</th>
                   <th className="py-3 px-4">Rate Snapshot</th>
                   <th className="py-3 px-4">Submission Date</th>
                 </tr>
@@ -398,6 +680,7 @@ export function PaymentDetail({ payment, qrDataUrl, participants }: PaymentDetai
                   <tr key={idx} className="hover:bg-stone-50/60 transition">
                     <td className="py-3 px-4 font-mono text-stone-400">{idx + 1}</td>
                     <td className="py-3 px-4 font-semibold text-stone-900">{person.name}</td>
+                    <td className="py-3 px-4 text-stone-600">{formatFareUnits(person.fare_units)}</td>
                     <td className="py-3 px-4 text-stone-600">₦{person.amount_per_person.toLocaleString()}</td>
                     <td className="py-3 px-4 text-stone-500">
                       {new Date(person.submission_time).toLocaleString()}

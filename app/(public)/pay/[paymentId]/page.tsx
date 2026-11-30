@@ -58,7 +58,6 @@ export default async function PublicPaymentPage({ params }: PageProps) {
   }
 
   const registeredPeople = await getPublicRegisteredNames(paymentId);
-  const initialNames = registeredPeople.map((p) => p.name);
 
   return (
     <div className="min-h-screen bg-stone-50/60 py-10 md:py-16 px-4">
@@ -72,7 +71,7 @@ export default async function PublicPaymentPage({ params }: PageProps) {
         </Link>
       </div>
 
-      <PaymentView payment={payment} initialRegisteredNames={initialNames} />
+      <PaymentView payment={payment} initialRegisteredPeople={registeredPeople} />
     </div>
   );
 }
