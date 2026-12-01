@@ -6,6 +6,7 @@ import { PaymentView } from "@/components/payments/payment-view";
 
 interface PageProps {
   params: Promise<{ paymentId: string }>;
+  searchParams: Promise<{ submitted?: string }>;
 }
 
 export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
@@ -25,8 +26,9 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   };
 }
 
-export default async function PublicPaymentPage({ params }: PageProps) {
+export default async function PublicPaymentPage({ params, searchParams }: PageProps) {
   const { paymentId } = await params;
+  const { submitted } = await searchParams;
   const payment = await getPublicPaymentRequest(paymentId);
 
   if (!payment) {
@@ -71,7 +73,11 @@ export default async function PublicPaymentPage({ params }: PageProps) {
         </Link>
       </div>
 
-      <PaymentView payment={payment} initialRegisteredPeople={registeredPeople} />
+      <PaymentView
+        payment={payment}
+        initialRegisteredPeople={registeredPeople}
+        showSubmittedBanner={submitted === "1"}
+      />
     </div>
   );
 }

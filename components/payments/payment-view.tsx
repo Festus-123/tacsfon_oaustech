@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useTransition } from "react";
+import { useState, useEffect, useTransition, useSyncExternalStore } from "react";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
 import {
@@ -11,9 +11,6 @@ import {
   ShieldCheck,
   Building2,
   Calendar,
-  Copy,
-  Landmark,
-  CheckCircle2,
   Hourglass,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -26,82 +23,47 @@ import {
   requiredPassengerNamesCount,
 } from "@/lib/payments/fare";
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+  parseLastSubmitted,
+  readLastSubmittedRaw,
+  saveCheckoutDraft,
+  subscribeCheckoutStorage,
+} from "@/lib/payments/checkout-storage";
 
 interface PaymentViewProps {
   payment: PaymentRequest;
   initialRegisteredPeople: PublicRegisteredPerson[];
+  showSubmittedBanner?: boolean;
 }
 
 const QUICK_UNIT_OPTIONS = [0.5, 1, 1.5, 2, 3, 4] as const;
-const CONFIRM_COUNTDOWN_SECONDS = 10;
 
-async function copyTextToClipboard(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard && window.isSecureContext) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // Fallback below
-  }
-  try {
-    const textarea = document.createElement("textarea");
-    textarea.value = text;
-    textarea.style.position = "fixed";
-    textarea.style.opacity = "0";
-    document.body.appendChild(textarea);
-    textarea.focus();
-    textarea.select();
-    const ok = document.execCommand("copy");
-    document.body.removeChild(textarea);
-    return ok;
-  } catch {
-    return false;
-  }
-}
-
-export function PaymentView({ payment, initialRegisteredPeople }: PaymentViewProps) {
+export function PaymentView({
+  payment,
+  initialRegisteredPeople,
+  showSubmittedBanner = false,
+}: PaymentViewProps) {
   const router = useRouter();
   const [fareUnits, setFareUnits] = useState<number>(1);
   const [otherInput, setOtherInput] = useState<string>("1");
   const [names, setNames] = useState<string[]>([""]);
-  const [submittedPeople, setSubmittedPeople] = useState<PublicRegisteredPerson[]>([]);
   const [isPending, startTransition] = useTransition();
   const [email, setEmail] = useState("");
   const [timeLeft, setTimeLeft] = useState<string>("");
   const [isExpired, setIsExpired] = useState<boolean>(payment.status !== "ACTIVE");
-
-  // Custom checkout modal state
-  const [checkoutOpen, setCheckoutOpen] = useState(false);
-  const [validatedNames, setValidatedNames] = useState<string[]>([]);
-  const [hasCopiedAccount, setHasCopiedAccount] = useState(false);
-  const [copiedAccountRecently, setCopiedAccountRecently] = useState(false);
-  const [copiedAmountRecently, setCopiedAmountRecently] = useState(false);
-  const [countdown, setCountdown] = useState<number>(CONFIRM_COUNTDOWN_SECONDS);
-  const [lastSubmitted, setLastSubmitted] = useState<{
-    reference: string;
-    totalAmount: number;
-    names: string[];
-  } | null>(null);
 
   const hasCustomBankDetails = Boolean(payment.account_number && payment.account_name);
   const requiredNames = requiredPassengerNamesCount(fareUnits);
   const hasHalf = isHalfFareUnits(fareUnits);
   const totalAmount = calculateFareAmount(payment.amount_per_person, fareUnits);
 
-  const existingKeys = new Set(
-    initialRegisteredPeople.map((p) => `${p.name.toLowerCase()}::${p.created_at}`)
+  const lastSubmittedRaw = useSyncExternalStore(
+    subscribeCheckoutStorage,
+    () => (showSubmittedBanner ? readLastSubmittedRaw(payment.id) : null),
+    () => null
   );
-  const registeredPeople = [
-    ...submittedPeople.filter((p) => !existingKeys.has(`${p.name.toLowerCase()}::${p.created_at}`)),
-    ...initialRegisteredPeople,
-  ];
+  const lastSubmitted = parseLastSubmitted(lastSubmittedRaw);
+
+  const registeredPeople = initialRegisteredPeople;
 
   // Request 24h expiration countdown
   useEffect(() => {
@@ -132,17 +94,6 @@ export function PaymentView({ payment, initialRegisteredPeople }: PaymentViewPro
     return () => clearInterval(interval);
   }, [payment.expires_at, payment.status]);
 
-  // 10-second confirmation unlock countdown after copying account number
-  useEffect(() => {
-    if (!checkoutOpen || !hasCopiedAccount || countdown <= 0) return;
-
-    const timer = setInterval(() => {
-      setCountdown((prev) => (prev <= 1 ? 0 : prev - 1));
-    }, 1000);
-
-    return () => clearInterval(timer);
-  }, [checkoutOpen, hasCopiedAccount, countdown]);
-
   const applyFareUnits = (nextUnits: number, syncInput = true) => {
     const normalized = normalizeFareUnits(nextUnits);
     const nextNamesCount = requiredPassengerNamesCount(normalized);
@@ -161,7 +112,6 @@ export function PaymentView({ payment, initialRegisteredPeople }: PaymentViewPro
 
   const handleToggleHalf = () => {
     if (hasHalf) {
-      // If currently 0.5, toggling off half defaults to 1; otherwise drop the .5
       const next = fareUnits === 0.5 ? 1 : Math.floor(fareUnits);
       applyFareUnits(next);
     } else {
@@ -173,7 +123,6 @@ export function PaymentView({ payment, initialRegisteredPeople }: PaymentViewPro
     setOtherInput(raw);
     const parsed = parseFloat(raw);
     if (!Number.isNaN(parsed) && parsed >= 0.5 && parsed <= 20) {
-      // Snap to nearest 0.5 increment when valid
       applyFareUnits(parsed, false);
     }
   };
@@ -193,52 +142,6 @@ export function PaymentView({ payment, initialRegisteredPeople }: PaymentViewPro
       updated[index] = value;
       return updated;
     });
-  };
-
-  const openCustomCheckout = (trimmedNames: string[]) => {
-    setValidatedNames(trimmedNames);
-    setHasCopiedAccount(false);
-    setCopiedAccountRecently(false);
-    setCopiedAmountRecently(false);
-    setCountdown(CONFIRM_COUNTDOWN_SECONDS);
-    setCheckoutOpen(true);
-  };
-
-  const handleTriggerCopyAccount = async () => {
-    if (!payment.account_number) return;
-    const copied = await copyTextToClipboard(payment.account_number);
-    if (!copied) {
-      toast.error("Could not copy automatically. Please copy the account number manually.");
-      return;
-    }
-
-    setCopiedAccountRecently(true);
-    setTimeout(() => setCopiedAccountRecently(false), 2500);
-
-    if (!hasCopiedAccount) {
-      setHasCopiedAccount(true);
-      setCountdown(CONFIRM_COUNTDOWN_SECONDS);
-      toast.success("Account number copied! Please make your transfer; confirmation unlocks in 10s.");
-    } else {
-      toast.success("Account number copied!");
-    }
-  };
-
-  const handleNativeCopyAccount = () => {
-    if (!hasCopiedAccount) {
-      setHasCopiedAccount(true);
-      setCountdown(CONFIRM_COUNTDOWN_SECONDS);
-      toast.success("Account number copied! Confirmation unlocks in 10s.");
-    }
-  };
-
-  const handleCopyAmount = async () => {
-    const copied = await copyTextToClipboard(String(totalAmount));
-    if (copied) {
-      setCopiedAmountRecently(true);
-      setTimeout(() => setCopiedAmountRecently(false), 2000);
-      toast.success("Amount copied!");
-    }
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -268,9 +171,17 @@ export function PaymentView({ payment, initialRegisteredPeople }: PaymentViewPro
       return;
     }
 
-    // Custom bank transfer checkout flow
+    // Custom bank transfer checkout route
     if (hasCustomBankDetails) {
-      openCustomCheckout(trimmed);
+      saveCheckoutDraft({
+        paymentId: payment.id,
+        units: fareUnits,
+        names: trimmed,
+        email: email.trim(),
+        copiedAt: null,
+        createdAt: Date.now(),
+      });
+      router.push(`/pay/${payment.id}/checkout`);
       return;
     }
 
@@ -304,53 +215,6 @@ export function PaymentView({ payment, initialRegisteredPeople }: PaymentViewPro
           /* storage unavailable */
         }
         window.location.href = data.checkoutUrl;
-      } catch {
-        toast.error("Network error. Please check your connection and try again.");
-      }
-    });
-  };
-
-  const handleConfirmManualPayment = () => {
-    if (!hasCopiedAccount || countdown > 0 || isPending) return;
-
-    startTransition(async () => {
-      try {
-        const res = await fetch("/api/payments/manual/submit", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            payment_request_id: payment.id,
-            units: fareUnits,
-            names: validatedNames,
-            email: email.trim(),
-          }),
-        });
-
-        const data = await res.json();
-        if (!res.ok) {
-          toast.error(data.error || "Could not record your payment. Please try again.");
-          return;
-        }
-
-        const newPeople: PublicRegisteredPerson[] =
-          Array.isArray(data.registeredNames) && data.registeredNames.length > 0
-            ? data.registeredNames
-            : validatedNames.map((name) => ({
-                name,
-                status: "PENDING" as const,
-                created_at: new Date().toISOString(),
-              }));
-
-        setSubmittedPeople((prev) => [...newPeople, ...prev]);
-        setLastSubmitted({
-          reference: data.reference || "",
-          totalAmount: data.totalAmount ?? totalAmount,
-          names: validatedNames,
-        });
-        setCheckoutOpen(false);
-        setNames(Array.from({ length: requiredNames }, () => ""));
-        toast.success("Payment submitted! Your registration is pending admin verification.");
-        router.refresh();
       } catch {
         toast.error("Network error. Please check your connection and try again.");
       }
@@ -443,8 +307,8 @@ export function PaymentView({ payment, initialRegisteredPeople }: PaymentViewPro
           {hasCustomBankDetails ? (
             <>
               Select the number of seats (including <strong>½</strong> half-fare if applicable), enter
-              participant names below, and tap <strong>Pay Now</strong> to view the transfer account details.
-              Once you transfer and confirm payment, your registration is recorded as{" "}
+              participant names below, and tap <strong>Pay Now</strong> to proceed to the transfer checkout
+              page. Once you transfer and confirm payment, your registration is recorded as{" "}
               <strong>Pending</strong> until verified by an admin.
             </>
           ) : (
@@ -462,7 +326,7 @@ export function PaymentView({ payment, initialRegisteredPeople }: PaymentViewPro
       </div>
 
       {/* Just-Submitted Pending Confirmation Banner */}
-      {lastSubmitted && (
+      {(showSubmittedBanner || lastSubmitted) && (
         <div className="bg-amber-50 border border-amber-200 rounded-2xl p-5 flex items-start gap-3.5 text-amber-950 shadow-2xs">
           <Hourglass className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
           <div className="space-y-1 text-xs md:text-sm">
@@ -470,23 +334,32 @@ export function PaymentView({ payment, initialRegisteredPeople }: PaymentViewPro
               Payment Submitted — Awaiting Admin Verification (Pending)
             </p>
             <p className="text-amber-900/85 leading-relaxed">
-              We have recorded{" "}
-              <strong>{lastSubmitted.names.join(", ")}</strong> for{" "}
-              <strong>₦{lastSubmitted.totalAmount.toLocaleString()}</strong>
-              {lastSubmitted.reference ? (
+              {lastSubmitted ? (
                 <>
-                  {" "}
-                  (Ref: <span className="font-mono text-xs">{lastSubmitted.reference}</span>)
+                  We have recorded <strong>{lastSubmitted.names.join(", ")}</strong> for{" "}
+                  <strong>₦{lastSubmitted.totalAmount.toLocaleString()}</strong>
+                  {lastSubmitted.reference ? (
+                    <>
+                      {" "}
+                      (Ref: <span className="font-mono text-xs">{lastSubmitted.reference}</span>)
+                    </>
+                  ) : null}
+                  . Once an admin verifies your transfer, your status below will change from{" "}
+                  <strong>Pending</strong> to <strong>Confirmed</strong>.
                 </>
-              ) : null}
-              . Once an admin verifies your transfer, your status below will change from{" "}
-              <strong>Pending</strong> to <strong>Confirmed</strong>.
+              ) : (
+                <>
+                  Your registration has been recorded as <strong>Pending</strong>. Once an admin
+                  verifies your transfer, your status below will change to{" "}
+                  <strong>Confirmed</strong>.
+                </>
+              )}
             </p>
           </div>
         </div>
       )}
 
-      {/* Registration & Checkout Form */}
+      {/* Registration Form */}
       {!isExpired && (
         <div className="bg-white rounded-2xl border border-stone-200/80 p-6 md:p-8 shadow-sm">
           <form onSubmit={handleSubmit} className="space-y-6">
@@ -645,202 +518,6 @@ export function PaymentView({ payment, initialRegisteredPeople }: PaymentViewPro
           </form>
         </div>
       )}
-
-      {/* Custom Bank Transfer Checkout Modal */}
-      <Dialog
-        open={checkoutOpen}
-        onOpenChange={(open) => {
-          if (!isPending) setCheckoutOpen(open);
-        }}
-      >
-        <DialogContent
-          className="sm:max-w-md border-stone-200 p-0 overflow-hidden"
-          onInteractOutside={(e) => e.preventDefault()}
-        >
-          <div className="bg-emerald-950 text-white px-6 py-5">
-            <DialogHeader className="text-left">
-              <div className="flex items-center gap-2 text-amber-300 text-xs font-semibold uppercase tracking-wider mb-1">
-                <Landmark className="w-3.5 h-3.5" />
-                Custom Checkout
-              </div>
-              <DialogTitle className="text-white font-serif text-xl">
-                Complete Bank Transfer
-              </DialogTitle>
-              <DialogDescription className="text-emerald-200/85 text-xs">
-                {payment.programme_name} · {formatFareUnits(fareUnits)}{" "}
-                {fareUnits === 1 || fareUnits === 0.5 ? "seat" : "seats"} ({validatedNames.length}{" "}
-                {validatedNames.length === 1 ? "name" : "names"})
-              </DialogDescription>
-            </DialogHeader>
-          </div>
-
-          <div className="p-6 space-y-5">
-            {/* Exact Amount Box */}
-            <div className="bg-emerald-50/80 border border-emerald-200 rounded-xl p-4 flex items-center justify-between gap-3">
-              <div>
-                <span className="text-[11px] uppercase tracking-wider font-semibold text-emerald-800 block">
-                  Amount to Transfer
-                </span>
-                <span className="text-2xl font-serif font-bold text-emerald-950">
-                  ₦{totalAmount.toLocaleString()}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={handleCopyAmount}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-emerald-200 text-xs font-semibold text-emerald-900 hover:bg-emerald-100/60 transition cursor-pointer"
-              >
-                {copiedAmountRecently ? (
-                  <>
-                    <Check className="w-3.5 h-3.5 text-emerald-600" />
-                    Copied
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3.5 h-3.5" />
-                    Copy Amount
-                  </>
-                )}
-              </button>
-            </div>
-
-            {/* Admin-Configured Receiving Bank Details */}
-            <div className="rounded-xl border border-stone-200 bg-stone-50/80 p-4 space-y-3">
-              {payment.bank_name && (
-                <div>
-                  <span className="text-[10px] uppercase tracking-wider font-semibold text-stone-400 block">
-                    Bank Name
-                  </span>
-                  <span className="text-sm font-semibold text-stone-900">
-                    {payment.bank_name}
-                  </span>
-                </div>
-              )}
-
-              <div>
-                <span className="text-[10px] uppercase tracking-wider font-semibold text-stone-400 block">
-                  Account Name
-                </span>
-                <span className="text-sm font-semibold text-stone-900">
-                  {payment.account_name}
-                </span>
-              </div>
-
-              <div className="pt-2 border-t border-stone-200/80 flex items-center justify-between gap-3">
-                <div>
-                  <span className="text-[10px] uppercase tracking-wider font-semibold text-stone-400 block">
-                    Account Number
-                  </span>
-                  <span
-                    onCopy={handleNativeCopyAccount}
-                    className="text-xl font-mono font-bold tracking-wider text-emerald-950 select-all"
-                  >
-                    {payment.account_number}
-                  </span>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={handleTriggerCopyAccount}
-                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition cursor-pointer shrink-0 ${
-                    copiedAccountRecently
-                      ? "bg-emerald-700 text-white"
-                      : "bg-emerald-900 hover:bg-emerald-800 text-white"
-                  }`}
-                >
-                  {copiedAccountRecently ? (
-                    <>
-                      <Check className="w-3.5 h-3.5" />
-                      Copied!
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5" />
-                      Copy Number
-                    </>
-                  )}
-                </button>
-              </div>
-            </div>
-
-            {/* Names Preview */}
-            <div className="text-xs text-stone-600 space-y-1.5">
-              <span className="font-semibold text-stone-700 block">
-                Passenger{validatedNames.length > 1 ? "s" : ""} to record upon confirmation:
-              </span>
-              <div className="flex flex-wrap gap-1.5">
-                {validatedNames.map((n, i) => (
-                  <span
-                    key={i}
-                    className="px-2.5 py-1 rounded-full bg-stone-100 border border-stone-200 text-stone-800 font-medium"
-                  >
-                    {n}
-                    {hasHalf && i === validatedNames.length - 1 ? " (½)" : ""}
-                  </span>
-                ))}
-              </div>
-            </div>
-
-            {payment.payment_instructions && (
-              <div className="text-xs text-amber-900 bg-amber-50/80 border border-amber-200/80 rounded-xl p-3 leading-relaxed">
-                <strong>Note:</strong> {payment.payment_instructions}
-              </div>
-            )}
-
-            {/* 10s Countdown & Confirmation Button */}
-            <div className="space-y-2.5 pt-1">
-              {!hasCopiedAccount ? (
-                <p className="text-xs text-stone-500 text-center">
-                  Tap <strong>Copy Number</strong> above, transfer{" "}
-                  <strong>₦{totalAmount.toLocaleString()}</strong>, then wait 10 seconds to unlock
-                  payment confirmation.
-                </p>
-              ) : countdown > 0 ? (
-                <div className="space-y-1.5">
-                  <div className="w-full h-1.5 bg-stone-100 rounded-full overflow-hidden">
-                    <div
-                      className="h-full bg-emerald-700 transition-all duration-1000 ease-linear"
-                      style={{
-                        width: `${((CONFIRM_COUNTDOWN_SECONDS - countdown) / CONFIRM_COUNTDOWN_SECONDS) * 100}%`,
-                      }}
-                    />
-                  </div>
-                  <p className="text-xs text-amber-800 text-center font-medium">
-                    Please complete your transfer... button enables in {countdown}s
-                  </p>
-                </div>
-              ) : (
-                <p className="text-xs text-emerald-700 text-center font-medium">
-                  Ready! Only click below after completing your bank transfer.
-                </p>
-              )}
-
-              <button
-                type="button"
-                disabled={!hasCopiedAccount || countdown > 0 || isPending}
-                onClick={handleConfirmManualPayment}
-                className="w-full py-3.5 px-5 rounded-xl bg-emerald-900 hover:bg-emerald-800 disabled:bg-stone-200 disabled:text-stone-500 text-white font-semibold text-sm flex items-center justify-center gap-2 transition cursor-pointer disabled:cursor-not-allowed"
-              >
-                {isPending ? (
-                  <>
-                    <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                    <span>Recording your registration...</span>
-                  </>
-                ) : !hasCopiedAccount ? (
-                  <span>I Have Made Payment (Copy account number first)</span>
-                ) : countdown > 0 ? (
-                  <span>I Have Made Payment ({countdown}s)</span>
-                ) : (
-                  <>
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>I Have Made Payment</span>
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
-        </DialogContent>
-      </Dialog>
 
       {/* Public Registered Participants List */}
       <div className="bg-white rounded-2xl border border-stone-200/80 p-6 md:p-8 shadow-sm">

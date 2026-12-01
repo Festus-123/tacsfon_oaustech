@@ -1,18 +1,23 @@
 TACSFON OAUSTECH — CUSTOM PAYMENT & HALF-FARE CHANGES LOG
-Date: 2026-11-30
+Date: 2026-12-01
 
 ====================================================================
 1. OVERVIEW
 ====================================================================
 Swapped the active bus/programme payment flow from Squad checkout to a
-custom manual bank-transfer checkout with:
+custom bank-transfer checkout route with:
   - Half-fare ("1/2") passenger count support (e.g. 0.5, 1, 1.5, 2, 2.5, etc.).
   - Name requirement equal to ceil(units) (e.g. 0.5 -> 1 name, 1.5 -> 2 names).
   - Admin-configured bank account details (bank_name, account_name, account_number)
     with no hardcoded values.
-  - Custom checkout popup modal showing bank details and exact amount.
-  - "I Have Made Payment" button disabled until the account number is copied
-    AND a 10-second countdown completes.
+  - Dedicated checkout route (/pay/[paymentId]/checkout) instead of an ephemeral
+    modal, persisting the draft and account-copy timestamp in browser storage
+    so leaving for a banking app and returning (even if the mobile tab reloads)
+    keeps the user on checkout with their details and "I Have Made Payment"
+    state intact.
+  - Silent 10-second background unlock on "I Have Made Payment" after copying
+    the account number — no visible timer, no countdown numbers, and no
+    descriptive "copy number to start countdown" text in or around the button.
   - Registrations recorded only after "I Have Made Payment" is clicked,
     initially saved as PENDING until an admin approves or declines them.
 
@@ -47,14 +52,37 @@ Supabase Squad schema/functions were preserved intact.
        * calculateFareAmount(amountPerPerson, units)
        * formatFareUnits(units) -> "½", "1", "1½", etc.
 
-3. app/api/payments/manual/submit/route.ts
+3. lib/payments/checkout-storage.ts
+   - Client storage helpers (localStorage + sessionStorage fallback) for
+     CheckoutDraft (paymentId, units, names, email, copiedAt, createdAt),
+     SubmittedBannerData, useSyncExternalStore subscriptions, and
+     copyTextToClipboard().
+
+4. app/(public)/pay/[paymentId]/checkout/page.tsx
+   - Dedicated App Router route for custom bank-transfer checkout.
+   - Server-checks that the payment request exists, is ACTIVE, and has
+     account_number + account_name configured before rendering CheckoutView.
+
+5. components/payments/checkout-view.tsx
+   - Dedicated checkout UI reading persisted CheckoutDraft via
+     useSyncExternalStore so mobile tab reloads on return keep state intact.
+   - Displays admin-configured bank_name, account_name, account_number,
+     exact transfer amount, passenger names, and optional instructions.
+   - "I Have Made Payment" button starts disabled and unlocks silently
+     10 seconds after the account number is copied (recomputing remaining
+     time from persisted copiedAt if reloaded), with no visible timer,
+     countdown, or unlock hint text.
+   - Calls POST /api/payments/manual/submit on click, saves confirmation
+     summary, clears draft, and redirects to /pay/[paymentId]?submitted=1.
+
+6. app/api/payments/manual/submit/route.ts
    - POST /api/payments/manual/submit
    - Rate-limited by IP (12 requests per 10 minutes).
    - Validates payload with manualPaymentSubmissionSchema.
    - Calls submitManualPaymentRegistration() to store submission as PENDING
      and record participant names in payment_submission_people.
 
-4. agy_changes.txt
+7. agy_changes.txt
    - This change log file.
 
 ====================================================================
@@ -106,8 +134,8 @@ Supabase Squad schema/functions were preserved intact.
      while keeping existing action: "close" intact.
 
 6. app/(public)/pay/[paymentId]/page.tsx
-   - Updated server page to pass initialRegisteredPeople (with status) to
-     PaymentView.
+   - Updated server page to pass initialRegisteredPeople (with status) and
+     showSubmittedBanner (from searchParams.submitted === "1") to PaymentView.
 
 7. components/payments/payment-view.tsx
    - Added half-fare selection: quick pills (½, 1, 1½, 2, 3, 4), "+ ½ Half"
@@ -116,13 +144,9 @@ Supabase Squad schema/functions were preserved intact.
      indicator on the half-fare slot.
    - Made email optional for custom bank transfers (required only if falling
      back to legacy Squad requests without bank details).
-   - Added Custom Bank Transfer Checkout modal (Radix Dialog) showing admin-set
-     bank_name, account_name, account_number, exact amount, and copy buttons.
-   - Added 10-second countdown lock on "I Have Made Payment" triggered only
-     after the account number is copied.
-   - Calls POST /api/payments/manual/submit on confirmation, updates the
-     participants list immediately with a "Pending" badge, and displays a
-     pending verification banner.
+   - On "Pay Now", saves CheckoutDraft and navigates to
+     /pay/[paymentId]/checkout (removed inline checkout modal).
+   - Shows pending verification banner when returning with ?submitted=1.
    - Preserved legacy Squad fallback path if a payment request has no
      account_number / account_name configured.
 
@@ -179,3 +203,11 @@ Because all Squad endpoints and tables were preserved:
 6. REQUIRED MANUAL STEP BEFORE LIVE USE
 ====================================================================
 Run supabase/migration-custom-payments.sql in the Supabase SQL Editor.
+
+====================================================================
+7. VERIFICATION
+====================================================================
+- npx tsc --noEmit: passed (0 errors)
+- npm run lint: passed (0 errors, 0 warnings)
+- npm run build: passed (all routes including /pay/[paymentId]/checkout)
+
